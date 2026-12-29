@@ -1,0 +1,23 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "anthropic/claude-sonnet-5-6",
+  "update": "disable",
+  "websearch": false,
+
+  "providers": {
+    "anthropic": {
+      "settings": { "baseURL": "http://proxy:8080/anthropic/v1" }
+    }
+  },
+
+  // Only this provider, whatever a repo's own config says
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "anthropic", "effect": "allow" }
+  ],
+
+  // The sandbox is the protection. These rules only stop pointless attempts.
+  "permissions": [
+    { "action": "webfetch", "resource": "*", "effect": "deny" }
+  ]
+}

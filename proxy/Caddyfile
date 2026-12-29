@@ -1,0 +1,25 @@
+{
+	admin off
+	auto_https off
+}
+
+http://:8080 {
+	log
+
+	@anthropic {
+		method POST
+		path /anthropic/v1/messages
+	}
+	handle @anthropic {
+		uri strip_prefix /anthropic
+		reverse_proxy https://api.anthropic.com {
+			header_up Host {upstream_hostport}
+			header_up -Authorization
+			header_up X-Api-Key {env.ANTHROPIC_API_KEY}
+		}
+	}
+
+	handle {
+		respond "blocked by proxy" 403
+	}
+}

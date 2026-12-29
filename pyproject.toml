@@ -1,0 +1,34 @@
+[project]
+name = "agent-lab"
+version = "0.1.0"
+description = "Running AI agents safely: sandboxing, key isolation, evaluation and cost"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.9",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+# Only the harness tests. The tests in tasks/ run in the checker container.
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+# Markdown too: ruff would reformat the code examples in the documents.
+extend-exclude = ["runs", "tasks/*/start", "*.md"]
+
+# The host runs harness.py with its own python3, which can be older than the dev container's.
+[tool.ruff.per-file-target-version]
+"harness.py" = "py39"
+
+[tool.ruff.lint]
+# Named explicitly, because the default rules change between ruff versions.
+select = ["B", "E4", "E7", "E9", "F", "I", "UP"]

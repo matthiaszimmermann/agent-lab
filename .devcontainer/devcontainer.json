@@ -1,0 +1,45 @@
+{
+  "name": "agent-lab",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "remoteUser": "vscode",
+  "containerEnv": {
+    "UV_PROJECT_ENVIRONMENT": "/home/vscode/.venvs/agent-lab"
+  },
+  "postCreateCommand": "uv sync",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "anthropic.claude-code",
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "charliermarsh.ruff",
+        "yzhang.markdown-all-in-one"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "/home/vscode/.venvs/agent-lab/bin/python",
+        "[python]": {
+          "editor.defaultFormatter": "charliermarsh.ruff",
+          "editor.formatOnSave": true
+        },
+        "workbench.colorTheme": "Default Dark Modern",
+        "workbench.colorCustomizations": {
+          "window.activeBorder": "#2E8B4F",
+          "window.inactiveBorder": "#1A4528",
+          "titleBar.activeBackground": "#1A4528",
+          "titleBar.activeForeground": "#ECFAF0",
+          "titleBar.inactiveBackground": "#13321D",
+          "titleBar.inactiveForeground": "#B6D6C0",
+          "activityBar.background": "#13321D",
+          "activityBar.foreground": "#ECFAF0",
+          "statusBar.background": "#1A4528",
+          "statusBar.foreground": "#ECFAF0",
+          "statusBar.noFolderBackground": "#1A4528",
+          "statusBar.debuggingBackground": "#246138",
+          "statusBar.debuggingForeground": "#ECFAF0"
+        }
+      }
+    }
+  }
+}

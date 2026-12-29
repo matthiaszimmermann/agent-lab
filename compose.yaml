@@ -1,0 +1,52 @@
+services:
+  proxy:
+    image: caddy:2.9.1-alpine
+    env_file: ${HOME}/.config/agent-lab/secrets.env
+    volumes:
+      - ./proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+    networks: [inside, outside]
+
+  agent:
+    build: ./agent
+    image: agent-lab-agent
+    profiles: [run]
+    networks: [inside]          # no route to the internet, only to the proxy
+    user: "${RUN_UID:-1000}:${RUN_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: 4g
+    cpus: 2
+    tmpfs: ["/tmp:mode=1777"]
+    environment:
+      HOME: /tmp/home
+      ANTHROPIC_API_KEY: placeholder        # the proxy adds the real key
+    volumes:
+      - ./agent/opencode.jsonc:/etc/opencode/opencode.jsonc:ro
+      - ${WORK:-./empty}:/work
+    working_dir: /work
+
+  checker:
+    build: ./checker
+    image: agent-lab-checker
+    profiles: [run]
+    network_mode: none
+    user: "${RUN_UID:-1000}:${RUN_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 2g
+    tmpfs: ["/tmp:mode=1777"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ${WORK:-./empty}:/work:ro
+      - ${TASK:-./empty}:/task:ro
+    working_dir: /task
+
+networks:
+  inside:
+    internal: true
+  outside:

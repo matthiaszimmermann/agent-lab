@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Raw agent output and keys
+runs/
+secrets.env
+
+# Created by Docker Compose when no work folder is set
+empty/
