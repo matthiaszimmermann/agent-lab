@@ -63,6 +63,9 @@ Instructing the agent what not to do is never a guarantee. Compromised agents ma
 
 Boxes are containers, and arrows are the only network connections. The agent has one arrow, to the proxy, so everything it sends out must pass the proxy's rules. The checker has none.
 
+- **Inside network:** connects the agent and the proxy, and is marked `internal` in `compose.yaml`, so Docker gives it no route to the internet.
+- **Outside network:** a normal Docker network with internet access, which only the proxy is connected to.
+
 | Container | Job | Can reach | Can see | Runs |
 |---|---|---|---|---|
 | **agent** | Works on one task with opencode. Starting assumption: the agent is compromised. It may do anything its container allows, so the container must not hold anything worth stealing | Only the proxy | Its work folder, its configuration, a placeholder key | Once per run |
@@ -75,7 +78,7 @@ Boxes are containers, and arrows are the only network connections. The agent has
 
 | Folder | File | What it decides |
 |---|---|---|
-| `proxy/` | `Caddyfile` | Which requests are let through. The proxy uses the standard Caddy image, so it has no Dockerfile |
+| `proxy/` | `Caddyfile` | Which requests are let through. The proxy uses the standard Caddy image, so it has no Dockerfile. The key injection is defined in the `Caddyfile` |
 | `agent/` | `Dockerfile` | What is installed: opencode and the tools it may use |
 | | `opencode.jsonc` | How opencode behaves: the model and the proxy's address |
 | `checker/` | `Dockerfile` | What is installed: Python and pytest, without opencode |
@@ -92,22 +95,13 @@ Run everything here **on the host**, in the repo folder, not in the dev containe
 
 1. In the [Anthropic Console](https://platform.claude.com), create a workspace and an API key just for this lab. A Claude subscription doesn't cover API use.
 2. Buy a small amount of credit, set a spending limit and leave automatic top-up off.
-3. Create the secrets file, outside the repo:
-
-   ```sh
-   mkdir -p ~/.config/agent-lab
-   touch ~/.config/agent-lab/secrets.env
-   chmod 600 ~/.config/agent-lab/secrets.env
-   nano ~/.config/agent-lab/secrets.env
-   ```
-
-4. Add this one line with your key, then save:
+3. Create the secrets file `~/.config/agent-lab/secrets.env`, outside the repo with the API key:
 
    ```ini
    ANTHROPIC_API_KEY=...
    ```
 
-Never put the key in the repo or in a chat.
+The key name needs to match with the name used in the proxy's Caddyfile. And never put the key in the repo or in a chat with the agent.
 
 ### Step 2: Build the images and start the proxy
 
