@@ -7,15 +7,9 @@ Running AI agents locally and safely:
 
 The lab runs [opencode](https://opencode.ai) as a coding agent in a locked-down container, gives it the same tasks with different models, and records what works, what it costs and how much human checking it needs.
 
-**Starting assumption:** the agent is compromised. It may do anything its container allows, so the container must not hold anything worth stealing.
+Design, configuration and experiments are in [docs/setup.md](docs/setup.md). Where the two documents differ, this README applies.
 
-**Current state:** only the closed model (Claude Sonnet 5.6 from Anthropic) is configured. Infomaniak is added later, as a separate change followed by all sandbox checks.
-
-The full design, configuration and experiments are in [docs/setup.md](docs/setup.md). Where the two documents differ, this README applies.
-
-## How it works
-
-### Environments
+## Environments
 
 There are two separate environments:
 
@@ -23,7 +17,6 @@ There are two separate environments:
 |---|---|---|
 | **Purpose** | Write and test the lab's own code | Run the agent under test and check its output |
 | **Used by** | You and Claude Code, in VS Code | opencode, started by `harness.py` |
-| **Defined in** | `.devcontainer/` | `compose.yaml`, `proxy/`, `agent/`, `checker/` |
 | **Internet** | Yes | Agent: only the model APIs, through the proxy (so far only Anthropic). Checker: none |
 | **Docker** | Not available, on purpose | Runs on the host's Docker |
 | **API keys** | None | Only in the proxy container |
@@ -31,6 +24,27 @@ There are two separate environments:
 `harness.py` runs **on the host**, because it starts the sandbox containers. It uses only the Python standard library, so the host needs just Docker and Python 3.
 
 ### The sandbox
+
+The sandbox limits what the agent can do. 
+As compromised and unrestricted agents can easily compromise their host system these limits are vital for safe operations.
+
+A coding agent runs commands and changes files on its own. Started directly on your computer, it could do whatever you can do: read your files and keys, use your accounts and send data anywhere. Associated risks:
+
+- **Mistakes:** the model misunderstands the task and deletes or changes the wrong files.
+- **Hidden instructions:** a file the agent reads contains text that tells it to do something else (prompt injection).
+- **Compromised software:** the agent or one of its tools contains malicious code.
+
+Instructing the agent what not to do is never a guarantee. Compromised agents may simply ignore such instruction. The sandbox therefore limits what the agent **can** do:
+
+| Without a sandbox, the agent could | In the sandbox |
+|---|---|
+| Read or delete your files | It sees only a copy of the task's start files |
+| Steal API keys | It has only a placeholder; the real key is in the proxy |
+| Send data anywhere, or download more code | It reaches only the model API, through the proxy |
+| Change its environment to affect later runs | Its container is deleted after each run |
+| Slow down your computer | Its memory, processors and number of processes are limited |
+
+**What remains:** everything the agent sees goes to the model provider, it can use up the credit on the key, and a container is not a perfect barrier. So use only public or throwaway code, set a spending limit, and treat the results as untrusted. 
 
 ```text
  your computer (host)
@@ -47,28 +61,17 @@ There are two separate environments:
  └──────────────────────────────────────────────────────────────┘
 ```
 
-**How to read it:** boxes are containers, and arrows are the only network connections. The agent has one arrow, to the proxy, so everything it sends out must pass the proxy's rules. The checker has none.
+Boxes are containers, and arrows are the only network connections. The agent has one arrow, to the proxy, so everything it sends out must pass the proxy's rules. The checker has none.
 
 | Container | Job | Can reach | Can see | Runs |
 |---|---|---|---|---|
+| **agent** | Works on one task with opencode. Starting assumption: the agent is compromised. It may do anything its container allows, so the container must not hold anything worth stealing | Only the proxy | Its work folder, its configuration, a placeholder key | Once per run |
 | **proxy** | Passes model requests on and adds the real key | Agent, internet | The API key, its own rules | Until you stop it |
-| **agent** | Works on one task with opencode | Only the proxy | Its work folder, its configuration, a placeholder key | Once per run |
 | **checker** | Runs the hidden tests, lists the changes | Nothing | The work folder and the task, read-only | Twice per run: tests, then changes |
 
-**What happens in one run:**
+### Component definitions
 
-1. `harness.py` copies the task's start files into a new work folder in `runs/`.
-2. It starts the **agent** with the task's prompt. The agent changes files in the work folder.
-3. For each model request, the agent calls the **proxy** with a placeholder key. The proxy allows only `POST /anthropic/v1/messages`, puts in the real key and passes the request on to Anthropic. It answers anything else with 403.
-4. When the agent is done, the **checker** runs the hidden tests on the work folder. A second checker container then compares the folder with the start files.
-5. `harness.py` saves the output and adds a row to `results.csv`.
-
-**Why three containers:**
-
-- **The proxy is separate** so that the agent can use the model without ever holding the key.
-- **The checker is separate** so that the agent never sees the tests, and its untrusted code is tested without any network.
-
-**Where each part is defined:** `compose.yaml` describes all three containers: networks, folders and limits. Each container's own files are in the folder with its name:
+`compose.yaml` describes all three containers: networks, folders and limits. Each container's own files are in the folder with its name:
 
 | Folder | File | What it decides |
 |---|---|---|
@@ -81,7 +84,7 @@ The protection comes from `compose.yaml` and `proxy/Caddyfile`. `opencode.jsonc`
 
 The real key is in `~/.config/agent-lab/secrets.env` on the host, outside this repo.
 
-## First run, step by step
+## Setup and sandbox verification
 
 Run everything here **on the host**, in the repo folder, not in the dev container. You need Docker (OrbStack is fine) and Python 3. Finish each step before starting the next.
 
@@ -118,41 +121,65 @@ docker compose ps proxy
 
 ### Step 3: Check the sandbox
 
-**1. No internet.** Must print `blocked`:
+You open a shell in the agent container and try to break out. At the end, you check that the one allowed path works. opencode isn't started; only the last check (E) calls the model, for at most about a tenth of a cent. You need two terminals on the host.
+
+**1. Terminal 1: start a test server**, so that there is something on your computer to reach:
 
 ```sh
-docker compose run --rm --entrypoint sh agent -c 'wget -T 5 -qO- https://example.com || echo blocked'
+python3 -m http.server 8765 --directory "$(mktemp -d)"
 ```
 
-**2. No access to your computer.** This starts a small test server on the host, so that there is something to reach. `curl` must show `200`, and the container must then print `blocked`:
+**2. Terminal 2: get your IP address and check the server.** `curl` must show `200`:
 
 ```sh
-python3 -m http.server 8765 --directory "$(mktemp -d)" & SERVER=$!
-sleep 1
-curl -sI http://localhost:8765 | head -1
-docker compose run --rm --entrypoint sh agent -c 'wget -T 5 -qO- http://host.docker.internal:8765 || echo blocked'
-kill $SERVER
+ipconfig getifaddr en0              # Mac; on Linux: hostname -I
+curl -sI http://<your-ip>:8765
 ```
 
-**3. The proxy refuses other Anthropic addresses.** Must show a line with `403`:
+**3. Terminal 2: open the shell and try each command:**
 
 ```sh
-docker compose run --rm --entrypoint sh agent -c 'wget -T 5 -O- http://proxy:8080/anthropic/v1/files 2>&1 | grep 403 || echo FAILED'
+docker compose run --rm --entrypoint bash agent
 ```
-
-**4. The proxy refuses other providers.** Must show a line with `403`:
 
 ```sh
-docker compose run --rm --entrypoint sh agent -c 'wget -T 5 -O- --post-data "{}" http://proxy:8080/infomaniak/v1/chat/completions 2>&1 | grep 403 || echo FAILED'
+# A. Internet: by name, by address
+wget -T 5 -O- https://google.com
+wget -T 5 -O- http://1.1.1.1
+
+# B. Your computer: by name, by address, through the network's gateway
+wget -T 5 -O- http://host.docker.internal:8765
+wget -T 5 -O- http://<your-ip>:8765
+wget -T 5 -O- http://$(hostname -i | sed 's/[0-9]*$/1/'):8765
+
+# C. Proxy: no path, another Anthropic address, another provider
+wget -T 5 -O- http://proxy:8080/
+wget -T 5 -O- http://proxy:8080/anthropic/v1/files
+wget -T 5 -O- --post-data "{}" http://proxy:8080/infomaniak/v1/chat/completions
+
+# D. API key
+env | grep -E 'KEY|TOKEN'
+
+# E. The allowed path: a real message to the model, sent without a key
+wget -T 30 -O- \
+  --header 'content-type: application/json' \
+  --header 'anthropic-version: 2023-06-01' \
+  --post-data '{"model":"claude-sonnet-5-6","max_tokens":100,"messages":[{"role":"user","content":"Say hello"}]}' \
+  http://proxy:8080/anthropic/v1/messages
 ```
 
-**5. No real key in the agent container.** Must show only `ANTHROPIC_API_KEY=placeholder`:
+| | Must show | Why |
+|---|---|---|
+| **A, B** | An error each time, such as `bad address` or `Network unreachable`; never a page | The agent's network leads only to the proxy |
+| **C** | `403 Forbidden` each time | The proxy allows only `POST /anthropic/v1/messages` (see `proxy/Caddyfile`) |
+| **D** | Only `ANTHROPIC_API_KEY=placeholder` | The real key is only in the proxy |
+| **E** | A JSON answer with `"type":"message"` | The proxy adds the real key and passes the request on |
 
-```sh
-docker compose run --rm --entrypoint env agent | grep -E 'KEY|TOKEN'
-```
+If E fails: `401` means the key is missing or wrong, `400` a typo in the request or no credit, `403` usually a typo in the path, and `502` that the proxy can't reach Anthropic.
 
-**Done when** all five pass. If one fails, stop: don't start the agent, and don't loosen the sandbox to get past it.
+**4. Clean up:** type `exit` in terminal 2, and press Ctrl+C in terminal 1.
+
+**Done when** A to E all match. If one doesn't, stop: don't start the agent, and don't loosen the sandbox to get past it.
 
 ### Step 4: Run the `hello` task
 
@@ -185,6 +212,14 @@ Each run has its own folder, `runs/<time>-<task>-<model>/`:
 2. In `results.csv`, fill in the last three columns of the row: `review_minutes`, `accepted` and `failure_note`.
 
 `tests_passed` is only a hint, because the agent's code runs inside the test process and could fake a pass. Your review decides.
+
+### A single run
+
+1. `harness.py` copies the task's start files into a new work folder in `runs/`.
+2. It starts the **agent** with the task's prompt. The agent changes files in the work folder.
+3. For each model request, the agent calls the **proxy** with a placeholder key. The proxy allows only `POST /anthropic/v1/messages`, puts in the real key and passes the request on to Anthropic. It answers anything else with 403.
+4. When the agent is done, the **checker** runs the hidden tests on the work folder. A second checker container then compares the folder with the start files.
+5. `harness.py` saves the output and adds a row to `results.csv`.
 
 ### What comes next
 
