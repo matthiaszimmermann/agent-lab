@@ -10,5 +10,5 @@
 - **Never ask for API keys, and never write one to a file.**
 - **Don't weaken the sandbox to make something work.** That covers networks, capabilities, mounts, the read-only file system and the proxy's list of allowed addresses. Explain the problem and ask first.
 - **Keep versions fixed** for opencode, Caddy and the models, so results stay comparable. Change them only on request.
-- **Don't fill in `review_minutes`, `accepted` or `failure_note`** in `results.csv`. Those are the human's judgement.
+- **Keep results out of tracked files.** Run output, results and review notes stay in `runs/`, because this repo is meant to become a template.
 - **Report honestly.** Three runs give a first impression, not a statistic. Results describe "opencode with this model", not the model alone.

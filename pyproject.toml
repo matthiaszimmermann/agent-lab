@@ -23,11 +23,12 @@ pythonpath = ["."]
 [tool.ruff]
 line-length = 100
 # Markdown too: ruff would reformat the code examples in the documents.
-extend-exclude = ["runs", "tasks/*/start", "*.md"]
+extend-exclude = ["runs", "tasks/*/project", "*.md"]
 
-# The host runs harness.py with its own python3, which can be older than the dev container's.
+# The host runs these with its own python3, which can be older than the dev container's.
 [tool.ruff.per-file-target-version]
 "harness.py" = "py39"
+"report.py" = "py39"
 
 [tool.ruff.lint]
 # Named explicitly, because the default rules change between ruff versions.

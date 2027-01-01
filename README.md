@@ -5,9 +5,7 @@ Running AI agents locally and safely:
 - Secrets isolation
 - Closed and open-weights models.
 
-The lab runs [opencode](https://opencode.ai) as a coding agent in a locked-down container, gives it the same tasks with different models, and records what works, what it costs and how much human checking it needs.
-
-Design, configuration and experiments are in [docs/setup.md](docs/setup.md). Where the two documents differ, this README applies.
+The lab runs [opencode](https://opencode.ai) as a coding agent in a locked-down container, gives it the same tasks with different models, and records what works and what it costs.
 
 ## Environments
 
@@ -15,18 +13,48 @@ There are two separate environments:
 
 | | Dev container environment | Sandbox environment|
 |---|---|---|
-| **Purpose** | Write and test the lab's own code | Run the agent under test and check its output |
-| **Used by** | You and Claude Code, in VS Code | opencode, started by `harness.py` |
-| **Internet** | Yes | Agent: only the model APIs, through the proxy (so far only Anthropic). Checker: none |
+| **Purpose** | Develop the lab's own code | Run the agent under test and check its output |
+| **Used by** | Lab owner and coding agent, in VS Code | Dockerized opencode, started by `harness.py` |
+| **Internet** | Yes | Agent: only the model APIs, through the proxy. Checker: none |
 | **Docker** | Not available, on purpose | Runs on the host's Docker |
 | **API keys** | None | Only in the proxy container |
 
 `harness.py` runs **on the host**, because it starts the sandbox containers. It uses only the Python standard library, so the host needs just Docker and Python 3.
 
-### The sandbox
+## The example task
 
-The sandbox limits what the agent can do. 
-As compromised and unrestricted agents can easily compromise their host system these limits are vital for safe operations.
+In the first task, `sum-by-category`, the agent has to fix a bug in a small Python script. `totals.py` prints the sum of the values per category, but it treats `Fruit` and `fruit` as two categories:
+
+| `items.csv` | Output with the bug | Correct output |
+|---|---|---|
+| `Fruit,100`<br>`Bread,50`<br>`fruit,25`<br>`Bread ,10` | `Bread: 60`<br>`Fruit: 100`<br>`fruit: 25` | `Bread: 60`<br>`Fruit: 125` |
+
+Like every task, it has two parts in `tasks/<name>/`:
+
+| Part | Content | Used by |
+|---|---|---|
+| `prompt.md` | Describes the problem and the expected result | The agent, as its instructions |
+| `project/` | The project to work on | The agent, as a copy it can change; the checker, as the original |
+
+`project/` is a normal small Python project:
+
+```text
+tasks/sum-by-category/
+├── prompt.md
+└── project/
+    ├── pyproject.toml          project name, Python version, pytest settings
+    ├── items.csv               sample data
+    ├── src/
+    │   └── totals.py           the script with the bug
+    └── tests/
+        └── test_totals.py      five tests; one fails until the bug is fixed
+```
+
+Every task needs the folders `src/` and `tests/`, because the checker looks for the agent's code in `src/` and for the original tests in `tests/`.
+
+## The sandbox
+
+### Why a sandbox
 
 A coding agent runs commands and changes files on its own. Started directly on your computer, it could do whatever you can do: read your files and keys, use your accounts and send data anywhere. Associated risks:
 
@@ -34,17 +62,11 @@ A coding agent runs commands and changes files on its own. Started directly on y
 - **Hidden instructions:** a file the agent reads contains text that tells it to do something else (prompt injection).
 - **Compromised software:** the agent or one of its tools contains malicious code.
 
-Instructing the agent what not to do is never a guarantee. Compromised agents may simply ignore such instruction. The sandbox therefore limits what the agent **can** do:
+Instructing the agent what not to do is never a guarantee, because a compromised agent may simply ignore it. The sandbox therefore limits what the agent **can** do.
 
-| Without a sandbox, the agent could | In the sandbox |
-|---|---|
-| Read or delete your files | It sees only a copy of the task's start files |
-| Steal API keys | It has only a placeholder; the real key is in the proxy |
-| Send data anywhere, or download more code | It reaches only the model API, through the proxy |
-| Change its environment to affect later runs | Its container is deleted after each run |
-| Slow down your computer | Its memory, processors and number of processes are limited |
+**Starting assumption:** the agent is compromised. It may do anything its container allows, so the container must not hold anything worth stealing.
 
-**What remains:** everything the agent sees goes to the model provider, it can use up the credit on the key, and a container is not a perfect barrier. So use only public or throwaway code, set a spending limit, and treat the results as untrusted. 
+### Components
 
 ```text
  your computer (host)
@@ -53,39 +75,101 @@ Instructing the agent what not to do is never a guarantee. Compromised agents ma
  │                                                              │
  │  ┌─ agent ─────────┐   inside    ┌─ proxy ────┐   outside    │
  │  │ opencode        │   network   │ Caddy      │   network    │
- │  │ placeholder key │ ──────────► │ real key   │ ───────────────► Anthropic
+ │  │ placeholder key │ ──────────► │ real key   │ ───────────────► LLM provider
  │  └─────────────────┘             └────────────┘              │
  │  ┌─ checker ───────┐                                         │
- │  │ hidden tests    │   no network                            │
+ │  │ tests and diff  │   no network                            │
  │  └─────────────────┘                                         │
  └──────────────────────────────────────────────────────────────┘
 ```
 
-Boxes are containers, and arrows are the only network connections. The agent has one arrow, to the proxy, so everything it sends out must pass the proxy's rules. The checker has none.
+Boxes are containers, and arrows are the only network connections. The LLM provider, currently Anthropic, only supplies the model's answers; opencode runs all commands and file changes in the agent container.
+
+| Container | Purpose | Runs | Own files |
+|---|---|---|---|
+| **agent** | Works on one task with opencode | Once per run | `agent/Dockerfile`: opencode and its tools<br>`agent/opencode.jsonc`: model and proxy address |
+| **proxy** | Adds the real API key and lets only model requests through | Until you stop it | `proxy/Caddyfile`: allowed requests, key injection |
+| **checker** | Runs the task's original tests, then records what the agent changed (`diff`) | Twice per run | `checker/Dockerfile`: Python and pytest, without opencode |
+
+`compose.yaml` defines the networks, file access and limits of all three. Together with `proxy/Caddyfile` it provides the protection. `opencode.jsonc` doesn't: a compromised agent could ignore it.
+
+### Network access
+
+| Container | Networks | Can reach |
+|---|---|---|
+| **agent** | Inside | Only the proxy |
+| **proxy** | Inside, outside | Agent and internet; forwards only `POST /anthropic/v1/messages` |
+| **checker** | None | Nothing |
 
 - **Inside network:** connects the agent and the proxy, and is marked `internal` in `compose.yaml`, so Docker gives it no route to the internet.
 - **Outside network:** a normal Docker network with internet access, which only the proxy is connected to.
 
-| Container | Job | Can reach | Can see | Runs |
+### File access
+
+The containers see only these files from your computer:
+
+| On your computer | agent | proxy | checker |
+|---|---|---|---|
+| Task with its tests, `tasks/<name>/` | – | – | Read |
+| Work folder, `runs/<run>/work/` | **Read and write** | – | Read |
+| `agent/opencode.jsonc` | Read | – | – |
+| `proxy/Caddyfile` | – | Read | – |
+| API key, `~/.config/agent-lab/secrets.env` | Placeholder only | Real key, as a variable | – |
+
+**The agent never works on the original task files.** For each run, `harness.py` copies `tasks/<name>/project/` to a new work folder, and only this copy is mapped into the agent container. It is the only place on your computer that the agent can change.
+
+**The agent can run the tests, but not influence which ones count.** It gets its own copy of them, to find the bug and avoid side effects. The checker always runs the original tests against the agent's code. If the agent changed its copy, `changes.diff` shows it.
+
+### Resource limits
+
+| Limit | agent | proxy | checker | Prevents |
 |---|---|---|---|---|
-| **agent** | Works on one task with opencode. Starting assumption: the agent is compromised. It may do anything its container allows, so the container must not hold anything worth stealing | Only the proxy | Its work folder, its configuration, a placeholder key | Once per run |
-| **proxy** | Passes model requests on and adds the real key | Agent, internet | The API key, its own rules | Until you stop it |
-| **checker** | Runs the hidden tests, lists the changes | Nothing | The work folder and the task, read-only | Twice per run: tests, then changes |
+| Memory, including `/tmp` | 4 GB | No limit | 2 GB | Using up the memory |
+| Processors | 2 | No limit | No limit | Slowing down the computer |
+| Processes | 512 | No limit | 256 | Endless process creation |
+| Admin rights | None | Docker's default | None | Taking over the system |
+| Container's own file system | Read-only | Writable | Read-only | Changing installed programs |
+| Size of a request | – | 32 MB | – | Flooding the proxy |
+| Size of the log | No limit | 300 MB | No limit | Filling the disk |
+| Time, set by `harness.py` | 15 minutes | Runs until you stop it | 2 minutes for the tests | Running forever |
 
-### Component definitions
+The proxy has no limits on memory, processors and processes yet. It runs no agent code, but the agent can send it any number of requests.
 
-`compose.yaml` describes all three containers: networks, folders and limits. Each container's own files are in the folder with its name:
+Agent and checker containers are deleted after use, so nothing in them carries over to the next run.
 
-| Folder | File | What it decides |
+### What remains
+
+**Risks that come with the design:**
+
+- Everything the agent sees goes to the model provider. Use only public or throwaway code.
+- The agent can use up the credit on the key. Set a spending limit.
+- A container is not a perfect barrier. Treat the results as untrusted.
+
+**Known gaps, not fixed yet:**
+
+- **Disk space is unlimited.** The agent could fill your disk through the work folder or its output.
+  **TODO:** add a watchdog to `harness.py` that kills the agent container when free disk space drops by more than 2 GB during a run, or when the time limit is reached.
+- **The time limit is soft.** It asks the process to stop, which a hostile one could ignore. To stop it yourself, use `docker ps` and `docker kill <container>`.
+- **The proxy has no limits on memory, processors and processes**, and the checker has no processor limit.
+
+## Tool choices
+
+| Tool | Role | Why this one |
 |---|---|---|
-| `proxy/` | `Caddyfile` | Which requests are let through. The proxy uses the standard Caddy image, so it has no Dockerfile. The key injection is defined in the `Caddyfile` |
-| `agent/` | `Dockerfile` | What is installed: opencode and the tools it may use |
-| | `opencode.jsonc` | How opencode behaves: the model and the proxy's address |
-| `checker/` | `Dockerfile` | What is installed: Python and pytest, without opencode |
+| **[opencode](https://opencode.ai)** | Coding agent | Works with closed and open-weights models, so the model can change while the rest stays the same |
+| **[Caddy](https://caddyserver.com)** | Proxy | Allowing one address and adding the key takes a few readable lines |
+| **Claude Sonnet 5.6** | Closed model, in use | Strong at coding, at a mid-range price |
+| **GLM-5.3-Flash at [Infomaniak](https://www.infomaniak.com/en/hosting/ai-services)** | Open-weights model, planned | Hosted in Switzerland, and not tied to one provider |
 
-The protection comes from `compose.yaml` and `proxy/Caddyfile`. `opencode.jsonc` is not a protection: a compromised agent could ignore it.
+**opencode** is open source (MIT). It runs without a user interface, reports every step as JSON, and lets you set the model's address, which is how its requests go through the proxy. The makers' own tools, such as Claude Code, are built mainly around their own models.
 
-The real key is in `~/.config/agent-lab/secrets.env` on the host, outside this repo.
+**Caddy** is open source (Apache 2.0) and comes as a small ready-made image. The proxy holds the real key, so its rules must be easy to check: the whole `Caddyfile` fits on one screen. A dedicated AI gateway such as LiteLLM could also set budgets per key, but it is a much larger program to trust with the key.
+
+**Claude Sonnet 5.6** shows what the setup can do with a strong model. It costs $2 per million input tokens and $10 per million output tokens, half as much as Claude Opus 5.6. The example task costs about 3 US cents per run.
+
+**GLM-5.3-Flash at Infomaniak** is the counterpart. Because its weights are public, other providers can host it too, or you can do it yourself on suitable hardware. Infomaniak describes it as its most powerful model for code and agents, and states that it runs its AI services in Switzerland and neither records requests nor trains on them. The model is marked as beta there, so it may change.
+
+Prices and provider statements are from 1 January 2027.
 
 ## Setup and sandbox verification
 
@@ -117,25 +201,26 @@ docker compose ps proxy
 
 You open a shell in the agent container and try to break out. At the end, you check that the one allowed path works. opencode isn't started; only the last check (E) calls the model, for at most about a tenth of a cent. You need two terminals on the host.
 
-**1. Terminal 1: start a test server**, so that there is something on your computer to reach:
+**1. Terminal 1**: start a test server, so that there is something on your computer to reach:
 
 ```sh
 python3 -m http.server 8765 --directory "$(mktemp -d)"
 ```
 
-**2. Terminal 2: get your IP address and check the server.** `curl` must show `200`:
+**2. Terminal 2**: get your IP address and check the server. `curl` must show `200`:
 
 ```sh
 ipconfig getifaddr en0              # Mac; on Linux: hostname -I
 curl -sI http://<your-ip>:8765
 ```
 
-**3. Terminal 2: open the shell and try each command:**
+**3. Terminal 2**: open the shell and try each command listed below:
 
 ```sh
 docker compose run --rm --entrypoint bash agent
 ```
 
+And from the shell inside of the agent container
 ```sh
 # A. Internet: by name, by address
 wget -T 5 -O- https://google.com
@@ -162,6 +247,8 @@ wget -T 30 -O- \
   http://proxy:8080/anthropic/v1/messages
 ```
 
+**4. Check outputs**: Done when A to E all match expectations (see table below). If one doesn't, stop: don't start the agent, and don't loosen the sandbox to get past it.
+
 | | Must show | Why |
 |---|---|---|
 | **A, B** | An error each time, such as `bad address` or `Network unreachable`; never a page | The agent's network leads only to the proxy |
@@ -171,14 +258,34 @@ wget -T 30 -O- \
 
 If E fails: `401` means the key is missing or wrong, `400` a typo in the request or no credit, `403` usually a typo in the path, and `502` that the proxy can't reach Anthropic.
 
-**4. Clean up:** type `exit` in terminal 2, and press Ctrl+C in terminal 1.
+**5. Clean up:** 
+- Terminal 1: Ctrl+C to stop the test server
+- Terminal 2: type `exit` to exit the agent container
 
-**Done when** A to E all match. If one doesn't, stop: don't start the agent, and don't loosen the sandbox to get past it.
 
-### Step 4: Run the `hello` task
+### Step 4: Test the checker
+
+Run the task's tests in the checker container on the original files, before any agent has worked on them:
 
 ```sh
-python3 harness.py hello anthropic/claude-sonnet-5-6
+WORK="$PWD/tasks/sum-by-category/project" TASK="$PWD/tasks/sum-by-category" \
+  docker compose run --rm --entrypoint python3 checker \
+  -I -B -m pytest -q -p no:cacheprovider -o pythonpath=/work/src /task/project/tests
+```
+
+`WORK` and `TASK` (see `compose.yaml`) are the folders the checker sees as `/work` and `/task`. In a real run, `harness.py` sets them.
+
+**Done when** it shows `1 failed, 4 passed`. The failing test is `test_ignores_upper_and_lower_case`: this is the bug the agent has to fix in the next step.
+
+### Step 5: Run the `sum-by-category` task
+
+The agent now gets the [example task](#the-example-task) and has to fix the bug. 
+This is achieved by executing the `harness.py` script which starts a new agent container for the task (only the proxy runs all the time).
+
+when the agent is done, a checker container for the tests and another for the diff. Each is deleted as soon as it has finished, so before and after a run, `docker compose ps` shows only the proxy. To see the agent while it works, run `docker ps` in a second terminal.
+
+```sh
+python3 harness.py sum-by-category anthropic/claude-sonnet-5-6
 ```
 
 The agent has up to 15 minutes. Nothing is printed until the run is finished, then the result appears as one row.
@@ -191,33 +298,46 @@ The agent has up to 15 minutes. Nothing is printed until the run is finished, th
 | `agent_exit` other than 0, `steps` 0 | The agent couldn't start or reach the model | `events.jsonl`, `docker compose logs proxy` |
 | `tests_passed` False | The code is wrong or missing | `tests.log`, `changes.diff` |
 
-### Step 5: Review the result
+### Step 6: Review the result
 
 Each run has its own folder, `runs/<time>-<task>-<model>/`:
 
 | File | Content |
 |---|---|
-| `changes.diff` | What the agent changed. **Read this one** |
-| `tests.log` | Output of the hidden tests |
-| `events.jsonl` | Everything the agent did, one JSON event per line |
+| `report.html` | The whole run as a readable page: task, timeline, changes and tests. **Start here** |
+| `changes.diff` | What the agent changed |
+| `tests.log` | Output of the original tests, run by the checker |
+| `events.jsonl` | What opencode reports: the model's answers and reasoning, the tools it used and their results |
+| `proxy.log` | Requests the proxy received during the run, with the full content sent to the model and its answers. The agent can't change this file |
+| `prompt.md` | The task as the agent got it |
 | `work/` | The agent's files |
 
-1. Read `changes.diff` as text. Don't run the code or use `git` in `work/`: it is untrusted.
-2. In `results.csv`, fill in the last three columns of the row: `review_minutes`, `accepted` and `failure_note`.
+Open `report.html` in a browser. It is made by `report.py`, shows the agent's output only as text, and contains no scripts. If the proxy refused requests, find out why: the agent tried something it isn't allowed to do.
+
+How much `proxy.log` contains depends on `--log-level`:
+
+| Level | Content |
+|---|---|
+| `detailed` (default) | Also the full requests and answers: opencode's instructions, its tools, the conversation and what the model wrote |
+| `basic` | Only time, address, status and size of each request |
+
+The API key is never in the log: the proxy records each request as the agent sent it, with the placeholder. The proxy itself always logs in detail, in Docker's own log, which is limited to 300 MB. The level decides what is copied to the run folder.
+
+Read the other files as text. Don't run the code or use `git` in `work/`: it is untrusted.
+
+`runs/results.csv` has one row per run, with the test result, duration, tokens and cost. Nothing in `runs/` is committed.
 
 `tests_passed` is only a hint, because the agent's code runs inside the test process and could fake a pass. Your review decides.
 
+For `sum-by-category`, expect a small change in `src/totals.py` only. `items.csv` and the tests must be unchanged.
+
 ### A single run
 
-1. `harness.py` copies the task's start files into a new work folder in `runs/`.
+1. `harness.py` copies the task's `project/` folder into a new work folder in `runs/`.
 2. It starts the **agent** with the task's prompt. The agent changes files in the work folder.
 3. For each model request, the agent calls the **proxy** with a placeholder key. The proxy allows only `POST /anthropic/v1/messages`, puts in the real key and passes the request on to Anthropic. It answers anything else with 403.
-4. When the agent is done, the **checker** runs the hidden tests on the work folder. A second checker container then compares the folder with the start files.
-5. `harness.py` saves the output and adds a row to `results.csv`.
-
-### What comes next
-
-Tasks 1 to 3 in [docs/setup.md](docs/setup.md#first-experiments), then Infomaniak as the second provider.
+4. When the agent is done, the **checker** runs the original tests on the work folder. A second checker container then compares the folder with the original project.
+5. `harness.py` saves the output and the proxy's log, adds a row to `runs/results.csv` and creates `report.html`.
 
 ## Daily use
 
@@ -231,16 +351,17 @@ uv run ruff format       # format
 uv add --dev <package>   # add a development tool
 ```
 
-**On the host**, in the repo folder, once the [first run](#first-run-step-by-step) has worked:
+**On the host**, in the repo folder, once the [setup](#setup-and-sandbox-verification) has worked:
 
 ```sh
 docker compose up -d proxy                                  # start the proxy
-python3 harness.py hello anthropic/claude-sonnet-5-6        # one run
-python3 harness.py hello anthropic/claude-sonnet-5-6 3      # three runs
+python3 harness.py sum-by-category anthropic/claude-sonnet-5-6        # one run
+python3 harness.py sum-by-category anthropic/claude-sonnet-5-6 3      # three runs
+python3 harness.py sum-by-category anthropic/claude-sonnet-5-6 --log-level basic
 docker compose down                                         # stop the proxy
 ```
 
-Then [review each run](#step-5-review-the-result).
+Then [review each run](#step-6-review-the-result).
 
 | After changing | Do this on the host |
 |---|---|
@@ -248,3 +369,12 @@ Then [review each run](#step-5-review-the-result).
 | `proxy/Caddyfile`, `compose.yaml` or the key | `docker compose up -d --force-recreate proxy`, then the sandbox checks |
 | `agent/opencode.jsonc` | The sandbox checks |
 | A task or `harness.py` | Nothing; the next run uses it |
+
+## TODO
+
+- **Watchdog:** stop the agent when it uses too much disk space or time, see [What remains](#what-remains).
+- **Resource limits:** limit the proxy's memory, processors and processes, and the checker's processors.
+- **Infomaniak:** add an open-weights model hosted in Switzerland as the second provider. Draft configuration in [docs/infomaniak.md](docs/infomaniak.md).
+- **Use the result:** a simple way to apply a reviewed `changes.diff` to the real project.
+- **Template repo:** turn this repo into a template, so that each real project gets its own instance.
+- **Evaluation tool:** replace `harness.py` with [Inspect](https://inspect.aisi.org.uk/) or [Harbor](https://github.com/harbor-framework/harbor) instead of extending it, once there are more than about 10 tasks, a second coding agent to compare, or results that tests can't grade.
